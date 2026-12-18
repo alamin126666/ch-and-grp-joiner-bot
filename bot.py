@@ -13,9 +13,14 @@ from telethon.errors import (
     PhoneCodeExpiredError,
     PhoneCodeInvalidError,
     SessionPasswordNeededError,
+    UserNotParticipantError,
     UserPrivacyRestrictedError,
 )
-from telethon.tl.functions.channels import InviteToChannelRequest
+from telethon.tl.functions.channels import (
+    GetParticipantRequest,
+    InviteToChannelRequest,
+)
+from telethon.tl.functions.contacts import AddContactRequest
 from telethon.tl.functions.messages import AddChatUserRequest
 from telegram import (
     KeyboardButton,
@@ -65,6 +70,10 @@ BTN_ACCOUNT_LOGIN = "ACCOUNT LOGIN"
 ) = range(5)
 
 user_client: Optional[TelegramClient] = None
+
+
+class DirectAddBlocked(Exception):
+    """Telegram invite accept kore nai (missing invitee / join hoy nai)."""
 
 
 def load_data() -> dict:
@@ -439,19 +448,77 @@ async def join_member_receive(update: Update, context: ContextTypes.DEFAULT_TYPE
             user_entity = await client.get_input_entity(username)
             chat_entity = await client.get_entity(target_chat)
 
+            # Telegram shudhu adder account-er contact list-e thaka
+            # user-kei channel/group-e invite korte dey. Contact-e
+            # na thakle invite chupchap fail hoy (join hoy na, kintu
+            # error-o ashe na). Tai age contact-e add kore ni.
+            try:
+                await client(
+                    AddContactRequest(
+                        id=user_entity,
+                        first_name=username.lstrip("@")[:64] or "Member",
+                        last_name="",
+                        phone="",
+                        add_phone_privacy_exception=False,
+                    )
+                )
+            except Exception:
+                pass  # contact add na holeo invite try korbo
+
             if hasattr(chat_entity, "megagroup") or hasattr(chat_entity, "broadcast"):
-                await client(InviteToChannelRequest(channel=chat_entity, users=[user_entity]))
+                result = await client(
+                    InviteToChannelRequest(channel=chat_entity, users=[user_entity])
+                )
+                # Invite fail hole Telegram error dey na, result-e
+                # missing_invitees diye janay. Oita check na korle
+                # join na hoyeo "Added" message chole jay.
+                missing = getattr(result, "missing_invitees", None) or []
+                if missing:
+                    invitee = missing[0]
+                    if getattr(invitee, "premium_required", False):
+                        reason = (
+                            "Telegram bolche ei user-ke add korte adder "
+                            "account-e Premium lagbe / user-er privacy "
+                            "setting direct add block koreche."
+                        )
+                    else:
+                        reason = (
+                            "User-er privacy setting direct add block "
+                            "koreche, ba Telegram invite accept kore nai."
+                        )
+                    raise DirectAddBlocked(reason)
+
+                # Sotti join hoyeche kina verify kori
+                try:
+                    await client(
+                        GetParticipantRequest(
+                            channel=chat_entity, participant=user_entity
+                        )
+                    )
+                except UserNotParticipantError:
+                    raise DirectAddBlocked(
+                        "Invite pathano hoyeche kintu member join hoy nai "
+                        "(privacy restriction hote pare)."
+                    )
             else:
                 await client(AddChatUserRequest(chat_id=chat_entity.id, user_id=user_entity, fwd_limit=10))
 
             await update.message.reply_text(
                 f"<blockquote><b>✅ Member Added Directly!</b>\n"
-                f"• <b>Member:</b> <code>{username}</code>\n"
-                f"• <b>Target:</b> {target_title}</blockquote>",
+                f"• <b>Member:</b> <code>{html.escape(username)}</code>\n"
+                f"• <b>Target:</b> {html.escape(str(target_title))}</blockquote>",
                 parse_mode=ParseMode.HTML,
                 reply_markup=main_keyboard(),
             )
             return ConversationHandler.END
+        except DirectAddBlocked as e:
+            await update.message.reply_text(
+                f"<blockquote><b>⚠️ Direct Add Hoy Nai</b>\n"
+                f"<code>{html.escape(username)}</code> join kore nai.\n"
+                f"Reason: {html.escape(str(e))}\n"
+                "Generating a 1-use invite link instead...</blockquote>",
+                parse_mode=ParseMode.HTML,
+            )
         except UserPrivacyRestrictedError:
             await update.message.reply_text(
                 f"<blockquote><b>⚠️ Privacy Restricted</b>\n"
