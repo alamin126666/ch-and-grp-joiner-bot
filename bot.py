@@ -465,7 +465,9 @@ async def join_member_receive(update: Update, context: ContextTypes.DEFAULT_TYPE
                         "ChannelParticipantCreator"
                     )
                     logger.info(
-                        "Adder participant=%s admin_rights=%s",
+                        "Adder account id=%s username=%s participant=%s admin_rights=%s",
+                        me.id,
+                        getattr(me, "username", None),
                         type(participant).__name__,
                         admin_rights,
                     )
@@ -487,19 +489,47 @@ async def join_member_receive(update: Update, context: ContextTypes.DEFAULT_TYPE
             # Telegram shudhu adder account-er contact list-e thaka
             # user-kei channel/group-e invite korte dey. Contact-e
             # na thakle invite chupchap fail hoy (join hoy na, kintu
-            # error-o ashe na). Tai age contact-e add kore ni.
+            # error-o ashe na). Tai age contact-e add kore verify kori
+            # contact sotti add hoyeche kina.
+            full_user = None
             try:
-                await client(
-                    AddContactRequest(
-                        id=user_entity,
-                        first_name=username.lstrip("@")[:64] or "Member",
-                        last_name="",
-                        phone="",
-                        add_phone_privacy_exception=False,
+                full_user = await client.get_entity(username)
+            except Exception as e:
+                logger.warning("get_entity(%s) fail: %s", username, e)
+            contact_target = full_user or user_entity
+            first_name = (
+                getattr(full_user, "first_name", None)
+                or username.lstrip("@")[:64]
+                or "Member"
+            )
+            for privacy_exception in (False, True):
+                try:
+                    contact_result = await client(
+                        AddContactRequest(
+                            id=contact_target,
+                            first_name=first_name,
+                            last_name=getattr(full_user, "last_name", "") or "",
+                            phone=getattr(full_user, "phone", "") or "",
+                            add_phone_privacy_exception=privacy_exception,
+                        )
                     )
-                )
-            except Exception:
-                pass  # contact add na holeo invite try korbo
+                    users = getattr(contact_result, "users", []) or []
+                    is_contact = any(
+                        getattr(u, "contact", False) for u in users
+                    )
+                    logger.info(
+                        "AddContact(%s, privacy_exception=%s) contact=%s users=%s",
+                        username,
+                        privacy_exception,
+                        is_contact,
+                        [(u.id, getattr(u, "contact", None)) for u in users],
+                    )
+                    if is_contact:
+                        break
+                except Exception as e:
+                    logger.warning(
+                        "AddContact(%s) fail: %s", username, e
+                    )
 
             if hasattr(chat_entity, "megagroup") or hasattr(chat_entity, "broadcast"):
                 result = await client(
