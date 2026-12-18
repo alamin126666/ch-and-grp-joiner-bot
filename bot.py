@@ -448,6 +448,42 @@ async def join_member_receive(update: Update, context: ContextTypes.DEFAULT_TYPE
             user_entity = await client.get_input_entity(username)
             chat_entity = await client.get_entity(target_chat)
 
+            # Adder account-er "Add subscribers" permission ache kina
+            # agei check kori — permission off thakle invite kaj
+            # korbe na, ar karon-ta clear kore bolte parbo.
+            if hasattr(chat_entity, "megagroup") or hasattr(chat_entity, "broadcast"):
+                try:
+                    me = await client.get_me()
+                    my_participant = await client(
+                        GetParticipantRequest(
+                            channel=chat_entity, participant=me
+                        )
+                    )
+                    participant = getattr(my_participant, "participant", None)
+                    admin_rights = getattr(participant, "admin_rights", None)
+                    is_creator = type(participant).__name__ == (
+                        "ChannelParticipantCreator"
+                    )
+                    logger.info(
+                        "Adder participant=%s admin_rights=%s",
+                        type(participant).__name__,
+                        admin_rights,
+                    )
+                    if not is_creator and (
+                        admin_rights is None
+                        or not getattr(admin_rights, "invite_users", False)
+                    ):
+                        raise DirectAddBlocked(
+                            "Adder account-er 'Add subscribers' permission "
+                            "OFF ache. Channel owner account theke adder "
+                            "account-er admin permission-e giye 'Add "
+                            "subscribers' ON kore dao."
+                        )
+                except DirectAddBlocked:
+                    raise
+                except Exception as e:
+                    logger.warning("Adder permission check fail: %s", e)
+
             # Telegram shudhu adder account-er contact list-e thaka
             # user-kei channel/group-e invite korte dey. Contact-e
             # na thakle invite chupchap fail hoy (join hoy na, kintu
@@ -473,18 +509,30 @@ async def join_member_receive(update: Update, context: ContextTypes.DEFAULT_TYPE
                 # missing_invitees diye janay. Oita check na korle
                 # join na hoyeo "Added" message chole jay.
                 missing = getattr(result, "missing_invitees", None) or []
+                logger.info(
+                    "Invite result missing_invitees=%s", missing
+                )
                 if missing:
                     invitee = missing[0]
-                    if getattr(invitee, "premium_required", False):
+                    premium_required = getattr(
+                        invitee, "premium_required", False
+                    )
+                    premium_would_allow = getattr(
+                        invitee, "premium_would_allow_invite", False
+                    )
+                    if premium_required or premium_would_allow:
                         reason = (
                             "Telegram bolche ei user-ke add korte adder "
-                            "account-e Premium lagbe / user-er privacy "
-                            "setting direct add block koreche."
+                            "account-e Premium lagbe (user-er privacy "
+                            "setting: shudhu Premium user add korte parbe)."
                         )
                     else:
                         reason = (
-                            "User-er privacy setting direct add block "
-                            "koreche, ba Telegram invite accept kore nai."
+                            "Telegram invite accept kore nai. Privacy "
+                            "off thakleo adder account restricted/spam-"
+                            "limited hole, ba user adder-er contact-e "
+                            "na thakle emon hoy. Adder account theke "
+                            "manually channel-e add kore dekho hoy kina."
                         )
                     raise DirectAddBlocked(reason)
 
