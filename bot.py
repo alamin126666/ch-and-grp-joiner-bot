@@ -1,3 +1,4 @@
+import html
 import json
 import logging
 import os
@@ -203,35 +204,57 @@ async def ch_gp_set_receive(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 
     try:
         chat = await context.bot.get_chat(chat_id)
-        bot_member = await context.bot.get_chat_member(chat.id, context.bot.id)
-
-        if bot_member.status not in (ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER):
-            await update.message.reply_text(
-                f"<blockquote><b>⚠️ Bot Is Not Admin</b>\n"
-                f"Target: <b>{chat.title}</b> (<code>{chat.id}</code>)\n"
-                "Please promote this bot to <b>Administrator</b> first.</blockquote>",
-                parse_mode=ParseMode.HTML,
-                reply_markup=main_keyboard(),
-            )
-            return ConversationHandler.END
-
-        save_data({"target_chat": chat.id, "target_title": chat.title})
-        await update.message.reply_text(
-            f"<blockquote><b>✅ Target Saved Successfully!</b>\n"
-            f"• <b>Title:</b> {chat.title}\n"
-            f"• <b>Chat ID:</b> <code>{chat.id}</code>\n"
-            f"• <b>Bot Status:</b> Admin Verified</blockquote>",
-            parse_mode=ParseMode.HTML,
-            reply_markup=main_keyboard(),
-        )
     except TelegramError as e:
         await update.message.reply_text(
             f"<blockquote><b>❌ Failed to Verify Chat</b>\n"
-            f"Error: <code>{e.message}</code>\n"
+            f"Error: <code>{html.escape(e.message)}</code>\n"
             "Make sure the bot is added to the channel/group and the link/ID is correct.</blockquote>",
             parse_mode=ParseMode.HTML,
             reply_markup=main_keyboard(),
         )
+        return ConversationHandler.END
+
+    # Channel-e bot admin na hole / member list hidden thakle
+    # get_chat_member "Member list is inaccessible" error dey.
+    # Tokhon target save atke na rekhe administrators list diye
+    # abar check kori; tao na hole warning diye save kore di —
+    # direct add adder account diyei hoy, bot admin shudhu
+    # one-time invite link fallback-er jonno lage.
+    bot_is_admin = False
+    try:
+        bot_member = await context.bot.get_chat_member(chat.id, context.bot.id)
+        bot_is_admin = bot_member.status in (
+            ChatMemberStatus.ADMINISTRATOR,
+            ChatMemberStatus.OWNER,
+        )
+    except TelegramError:
+        try:
+            admins = await context.bot.get_chat_administrators(chat.id)
+            bot_is_admin = any(
+                admin.user.id == context.bot.id for admin in admins
+            )
+        except TelegramError:
+            bot_is_admin = False
+
+    save_data({"target_chat": chat.id, "target_title": chat.title})
+    title = html.escape(chat.title or str(chat.id))
+    if bot_is_admin:
+        status_line = "• <b>Bot Status:</b> Admin Verified"
+    else:
+        status_line = (
+            "• <b>Bot Status:</b> ⚠️ Admin verify kora jay nai\n"
+            "<i>Bot-ke oi channel/group-e Administrator koro, nahole "
+            "one-time invite link banano jabe na. Direct add adder "
+            "account diye hobe, adder account-ke admin rakho.</i>"
+        )
+    await update.message.reply_text(
+        f"<blockquote><b>✅ Target Saved Successfully!</b>\n"
+        f"• <b>Title:</b> {title}\n"
+        f"• <b>Chat ID:</b> <code>{chat.id}</code>\n"
+        f"{status_line}</blockquote>",
+        parse_mode=ParseMode.HTML,
+        reply_markup=main_keyboard(),
+    )
 
     return ConversationHandler.END
 
