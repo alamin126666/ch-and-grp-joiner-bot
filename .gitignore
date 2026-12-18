@@ -1,0 +1,8 @@
+.env
+.venv/
+bot.log
+bot.pid
+bot_data.json
+userbot.session
+userbot.session-journal
+__pycache__/
